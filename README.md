@@ -9,7 +9,7 @@ A web service where a user uploads a dataset, prepares it, and runs Apache Spark
 ## Architecture
 
 ```
- Browser ──► Streamlit web app (port 8501)          ┐
+ Browser ──► HTTPS (Caddy) ──► Streamlit app (8501) ┐
                 │  1. upload ──► Azure Files share  │  one Azure Container Instance
                 │  2. submit job (queued)           │  (Linux, 4 vCPU, 16 GB)
                 ▼                                   │
@@ -58,6 +58,10 @@ The two Excel sheets (2009-2010, 2010-2011) were merged into one CSV
 Description, Quantity, InvoiceDate, Price, Customer ID, Country).
 Source: https://archive.ics.uci.edu/dataset/502/online+retail+ii
 
+The upload page can also import a file from a URL: the cloud server downloads it
+(a ZIP with an Excel workbook is converted to one CSV). The default URL is the UCI
+zip of this dataset, so the data does not have to be uploaded from a slow connection.
+
 ## Analytics tasks
 
 1. **Repeat-purchase prediction (supervised).** Customer features are built from the
@@ -81,7 +85,9 @@ The whole deployment is one ARM template, `deploy/azuredeploy.json`. It creates:
 * a Storage account with the Azure Files share `sparkdata` (cloud storage),
 * a Container Instance (`spark-service`) that clones this repository, installs Java and
   the Python packages (`deploy/aci_entrypoint.sh`), starts the Spark master and worker
-  and runs the web app. Ports: 8501 (app), 8080 (Spark master UI), 4040 (running job UI).
+  and runs the web app behind Caddy, which gets a free Let's Encrypt certificate.
+  Ports: 443/80 (app over HTTPS), 8501 (app over HTTP), 8080 (Spark master UI),
+  4040 (running job UI).
 
 Steps (Azure portal):
 
@@ -90,7 +96,7 @@ Steps (Azure portal):
    → `deploy/azuredeploy.json`, or open
    `https://portal.azure.com/#create/Microsoft.Template/uri/<URL-encoded raw link of azuredeploy.json>`.
 3. Fill `repoUrl` with this repository's URL, choose `cpuCores` (4 or 8), *Review + create*.
-4. After about 5 minutes the outputs show `appUrl` (`http://<name>.<region>.azurecontainer.io:8501`)
+4. After about 5 minutes the outputs show `appUrl` (`https://<name>.<region>.azurecontainer.io`)
    and `sparkUiUrl`. The container log (portal → container → *Logs*) shows the startup.
 
 To stop paying while not in use: portal → container instance → *Stop*; *Start* later

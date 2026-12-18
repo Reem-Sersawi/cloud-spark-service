@@ -5,3 +5,4 @@ numpy
 pyarrow
 matplotlib
 tabulate
+python-calamine

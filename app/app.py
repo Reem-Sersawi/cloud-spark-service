@@ -158,30 +158,99 @@ def page_home():
                 "5. **Results**: view the outputs and download them")
 
 
+SUPPORTED = {"csv": "csv", "json": "json", "jsonl": "json", "parquet": "parquet"}
+SAMPLE_URL = "https://archive.ics.uci.edu/static/public/502/online+retail+ii.zip"
+
+
+def register_dataset(tmp_id, file_name):
+    """Register a file saved in DATASETS_DIR/<tmp_id>/raw/ and rename its folder to the dataset id."""
+    fmt = SUPPORTED[file_name.rsplit(".", 1)[-1].lower()]
+    target = settings.DATASETS_DIR / tmp_id / "raw" / file_name
+    ds_id = jobs.add_dataset(file_name, fmt, target, target.stat().st_size)
+    final_dir = jobs.dataset_dir(ds_id)
+    os.rename(settings.DATASETS_DIR / tmp_id, final_dir)
+    with jobs.connect() as con:
+        con.execute("UPDATE datasets SET raw_path=? WHERE id=?",
+                    (str(final_dir / "raw" / file_name), ds_id))
+    return ds_id
+
+
+def excel_to_csv(xlsx_path, csv_path):
+    """Convert every sheet of an Excel workbook into one CSV file."""
+    sheets = pd.read_excel(xlsx_path, sheet_name=None, engine="calamine")
+    pd.concat(sheets.values(), ignore_index=True).to_csv(csv_path, index=False)
+
+
+def import_from_url(url):
+    """The cloud server downloads the file itself (no upload from the user's computer)."""
+    from urllib.parse import unquote, urlparse
+    from urllib.request import Request
+    tmp_id = jobs.new_id("tmp")
+    raw_dir = settings.DATASETS_DIR / tmp_id / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    name = unquote(os.path.basename(urlparse(url).path)) or "download"
+    name = name.replace(" ", "_").replace("+", "_")
+    downloaded = raw_dir / name
+    req = Request(url, headers={"User-Agent": "Mozilla/5.0 spark-data-service"})
+    with urlopen(req, timeout=120) as r, open(downloaded, "wb") as out:
+        while chunk := r.read(8 * 1024 * 1024):
+            out.write(chunk)
+
+    if name.lower().endswith(".zip"):
+        with zipfile.ZipFile(downloaded) as z:
+            members = [m for m in z.namelist() if not m.endswith("/")]
+            data = [m for m in members if m.rsplit(".", 1)[-1].lower() in SUPPORTED]
+            excel = [m for m in members if m.lower().endswith((".xlsx", ".xls"))]
+            if not data and not excel:
+                raise ValueError("The ZIP has no CSV, JSON, Parquet or Excel file")
+            member = (data or excel)[0]
+            z.extract(member, raw_dir)
+        downloaded.unlink()
+        downloaded = raw_dir / member
+        if os.path.dirname(member):
+            flat = raw_dir / os.path.basename(member)
+            os.rename(downloaded, flat)
+            downloaded = flat
+        name = downloaded.name
+
+    if name.lower().endswith((".xlsx", ".xls")):
+        csv_name = name.rsplit(".", 1)[0].replace(" ", "_") + ".csv"
+        excel_to_csv(downloaded, raw_dir / csv_name)
+        downloaded.unlink()
+        name = csv_name
+
+    if name.rsplit(".", 1)[-1].lower() not in SUPPORTED:
+        raise ValueError(f"Unsupported file type: {name}")
+    return register_dataset(tmp_id, name)
+
+
 def page_upload():
     st.header("1. Upload dataset")
     file = st.file_uploader("CSV, JSON or Parquet file", type=["csv", "json", "jsonl", "parquet"])
     if file is not None and st.session_state.get("last_upload") != (file.name, file.size):
-        fmt = {"jsonl": "json"}.get(file.name.rsplit(".", 1)[-1].lower(),
-                                     file.name.rsplit(".", 1)[-1].lower())
         with st.spinner("Saving the file to cloud storage..."):
             tmp_id = jobs.new_id("tmp")
             target_dir = settings.DATASETS_DIR / tmp_id / "raw"
             target_dir.mkdir(parents=True, exist_ok=True)
-            target = target_dir / file.name
-            with open(target, "wb") as out:
+            with open(target_dir / file.name, "wb") as out:
                 while chunk := file.read(8 * 1024 * 1024):
                     out.write(chunk)
-            ds_id = jobs.add_dataset(file.name, fmt, target, target.stat().st_size)
-            # keep the folder name the same as the dataset id
-            final_dir = jobs.dataset_dir(ds_id)
-            os.rename(settings.DATASETS_DIR / tmp_id, final_dir)
-            with jobs.connect() as con:
-                con.execute("UPDATE datasets SET raw_path=? WHERE id=?",
-                            (str(final_dir / "raw" / file.name), ds_id))
+            ds_id = register_dataset(tmp_id, file.name)
         st.session_state["last_upload"] = (file.name, file.size)
         st.session_state["dataset_id"] = ds_id
         st.success(f"Saved to cloud storage as dataset **{ds_id}**")
+
+    with st.expander("Or import a dataset from a URL (the cloud server downloads it directly)"):
+        url = st.text_input("File URL: CSV, JSON, Parquet, or a ZIP with one of them or an Excel file",
+                            value=SAMPLE_URL)
+        if st.button("Import from URL"):
+            try:
+                with st.spinner("Downloading to cloud storage (large files take a few minutes)..."):
+                    ds_id = import_from_url(url.strip())
+                st.session_state["dataset_id"] = ds_id
+                st.success(f"Saved to cloud storage as dataset **{ds_id}**")
+            except Exception as e:
+                st.error(f"Import failed: {e}")
 
     ds = dataset_picker("Uploaded datasets")
     if not ds:

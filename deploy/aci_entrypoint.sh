@@ -3,7 +3,7 @@
 # The container clones the GitHub repo and runs this script. It:
 #   1. installs Java (needed by Spark) and the Python packages
 #   2. starts the Spark standalone cluster (1 master + 1 worker)
-#   3. runs the Streamlit web app in the foreground on port 8501
+#   3. starts an HTTPS proxy (Caddy) and runs the Streamlit web app on port 8501
 # Datasets and results are written to the Azure Files share mounted at DATA_ROOT (/data).
 set -e
 cd "$(dirname "$0")/.."
@@ -40,6 +40,19 @@ EOF
 echo "== starting Spark cluster ($WORKER_CORES cores)"
 export SPARK_LOG_DIR="$APP_STATE_DIR/spark-logs"
 bash deploy/start_cluster.sh
+
+# HTTPS: Caddy gets a free Let's Encrypt certificate for the public address and
+# forwards https://<PUBLIC_HOST> to the web app. The app also stays on port 8501.
+if [ -n "${PUBLIC_HOST:-}" ]; then
+    echo "== starting HTTPS proxy for $PUBLIC_HOST"
+    CADDY_VERSION=2.8.4
+    if curl -fsSL "https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_linux_amd64.tar.gz" \
+        | tar -xz -C /usr/local/bin caddy; then
+        caddy reverse-proxy --from "$PUBLIC_HOST" --to localhost:8501 &
+    else
+        echo "Caddy download failed - the app is still available on port 8501"
+    fi
+fi
 
 echo "== starting web app on port 8501"
 exec .venv/bin/streamlit run app/app.py --server.port 8501 --server.address 0.0.0.0 \
