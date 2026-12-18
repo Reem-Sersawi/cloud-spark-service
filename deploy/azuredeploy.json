@@ -1,0 +1,139 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "Cloud-Based Parallel Data Processing Service: Azure Storage account + Azure Files share (cloud storage) and an Azure Container Instance running a Spark standalone cluster and the Streamlit web app."
+  },
+  "parameters": {
+    "repoUrl": {
+      "type": "string",
+      "metadata": { "description": "Public GitHub repository with the project code (https://github.com/<user>/<repo>.git)" }
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]"
+    },
+    "dnsLabel": {
+      "type": "string",
+      "defaultValue": "[concat('sparkapp', uniqueString(resourceGroup().id))]",
+      "metadata": { "description": "Public address will be <dnsLabel>.<region>.azurecontainer.io" }
+    },
+    "cpuCores": {
+      "type": "int",
+      "defaultValue": 4,
+      "allowedValues": [ 2, 4, 8 ],
+      "metadata": { "description": "CPU cores of the container = cores the Spark worker offers" }
+    },
+    "memoryGb": {
+      "type": "int",
+      "defaultValue": 16,
+      "allowedValues": [ 8, 16 ]
+    },
+    "storageAccountName": {
+      "type": "string",
+      "defaultValue": "[concat('sparkdata', uniqueString(resourceGroup().id))]"
+    }
+  },
+  "variables": {
+    "shareName": "sparkdata",
+    "containerGroupName": "spark-service",
+    "fqdn": "[concat(parameters('dnsLabel'), '.', parameters('location'), '.azurecontainer.io')]",
+    "workerMemory": "[concat(string(sub(parameters('memoryGb'), 5)), 'g')]",
+    "storageId": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2023-01-01",
+      "name": "[parameters('storageAccountName')]",
+      "location": "[parameters('location')]",
+      "sku": { "name": "Standard_LRS" },
+      "kind": "StorageV2",
+      "properties": {
+        "minimumTlsVersion": "TLS1_2",
+        "allowBlobPublicAccess": false,
+        "supportsHttpsTrafficOnly": true
+      }
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/fileServices/shares",
+      "apiVersion": "2023-01-01",
+      "name": "[concat(parameters('storageAccountName'), '/default/', variables('shareName'))]",
+      "dependsOn": [ "[variables('storageId')]" ],
+      "properties": { "shareQuota": 100 }
+    },
+    {
+      "type": "Microsoft.ContainerInstance/containerGroups",
+      "apiVersion": "2023-05-01",
+      "name": "[variables('containerGroupName')]",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts/fileServices/shares', parameters('storageAccountName'), 'default', variables('shareName'))]"
+      ],
+      "properties": {
+        "osType": "Linux",
+        "restartPolicy": "Always",
+        "sku": "Standard",
+        "containers": [
+          {
+            "name": "spark-app",
+            "properties": {
+              "image": "mcr.microsoft.com/devcontainers/python:3.12-bookworm",
+              "command": [
+                "/bin/bash", "-c",
+                "rm -rf /opt/app && git clone --depth 1 \"$REPO_URL\" /opt/app && exec bash /opt/app/deploy/aci_entrypoint.sh"
+              ],
+              "ports": [
+                { "port": 8501, "protocol": "TCP" },
+                { "port": 8080, "protocol": "TCP" },
+                { "port": 4040, "protocol": "TCP" }
+              ],
+              "environmentVariables": [
+                { "name": "REPO_URL", "value": "[parameters('repoUrl')]" },
+                { "name": "DATA_ROOT", "value": "/data" },
+                { "name": "APP_STATE_DIR", "value": "/opt/state" },
+                { "name": "WORKER_CORES", "value": "[string(parameters('cpuCores'))]" },
+                { "name": "WORKER_MEMORY", "value": "[variables('workerMemory')]" },
+                { "name": "SPARK_UI_URL", "value": "[concat('http://', variables('fqdn'), ':8080')]" },
+                { "name": "CLOUD_NAME", "value": "Microsoft Azure (Container Instances + Azure Files)" }
+              ],
+              "resources": {
+                "requests": {
+                  "cpu": "[parameters('cpuCores')]",
+                  "memoryInGB": "[parameters('memoryGb')]"
+                }
+              },
+              "volumeMounts": [
+                { "name": "sparkdata", "mountPath": "/data" }
+              ]
+            }
+          }
+        ],
+        "ipAddress": {
+          "type": "Public",
+          "dnsNameLabel": "[parameters('dnsLabel')]",
+          "ports": [
+            { "port": 8501, "protocol": "TCP" },
+            { "port": 8080, "protocol": "TCP" },
+            { "port": 4040, "protocol": "TCP" }
+          ]
+        },
+        "volumes": [
+          {
+            "name": "sparkdata",
+            "azureFile": {
+              "shareName": "[variables('shareName')]",
+              "storageAccountName": "[parameters('storageAccountName')]",
+              "storageAccountKey": "[listKeys(variables('storageId'), '2023-01-01').keys[0].value]"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "outputs": {
+    "appUrl": { "type": "string", "value": "[concat('http://', variables('fqdn'), ':8501')]" },
+    "sparkUiUrl": { "type": "string", "value": "[concat('http://', variables('fqdn'), ':8080')]" },
+    "storageAccount": { "type": "string", "value": "[parameters('storageAccountName')]" }
+  }
+}

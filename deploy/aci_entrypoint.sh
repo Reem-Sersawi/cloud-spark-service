@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Startup script for Azure Container Instances (ACI).
+# The container clones the GitHub repo and runs this script. It:
+#   1. installs Java (needed by Spark) and the Python packages
+#   2. starts the Spark standalone cluster (1 master + 1 worker)
+#   3. runs the Streamlit web app in the foreground on port 8501
+# Datasets and results are written to the Azure Files share mounted at DATA_ROOT (/data).
+set -e
+cd "$(dirname "$0")/.."
+export DEBIAN_FRONTEND=noninteractive
+
+echo "== installing Java"
+if ! command -v java >/dev/null 2>&1; then
+    apt-get update
+    apt-get install -y --no-install-recommends openjdk-17-jre-headless procps \
+        || apt-get install -y --no-install-recommends openjdk-21-jre-headless procps
+fi
+java -version
+
+echo "== installing Python packages"
+python3 -m venv .venv
+.venv/bin/pip install --quiet --upgrade pip
+.venv/bin/pip install --quiet -r requirements.txt
+
+DATA_ROOT="${DATA_ROOT:-/data}"
+APP_STATE_DIR="${APP_STATE_DIR:-/opt/state}"
+mkdir -p "$DATA_ROOT" "$APP_STATE_DIR"
+HOST="$(hostname)"
+
+cat > .env <<EOF
+CLOUD_NAME=${CLOUD_NAME:-Microsoft Azure (Container Instances + Azure Files)}
+DATA_ROOT=$DATA_ROOT
+APP_STATE_DIR=$APP_STATE_DIR
+SPARK_MASTER=spark://$HOST:7077
+SPARK_SUBMIT_ARGS=${SPARK_SUBMIT_ARGS:---driver-memory 2g --executor-memory 1g}
+SPARK_UI_URL=${SPARK_UI_URL:-}
+SPARK_MASTER_JSON=http://localhost:8080/json/
+EOF
+
+echo "== starting Spark cluster ($WORKER_CORES cores)"
+export SPARK_LOG_DIR="$APP_STATE_DIR/spark-logs"
+bash deploy/start_cluster.sh
+
+echo "== starting web app on port 8501"
+exec .venv/bin/streamlit run app/app.py --server.port 8501 --server.address 0.0.0.0 \
+    --server.headless true
