@@ -1,151 +1,188 @@
-# Cloud-Based Parallel Data Processing Service
+<div align="center">
 
-SICT 4313 - Cloud and Distributed Systems, Faculty of Information Technology, IUG.
+# ⚡ Cloud-Based Parallel Data Processing Service
 
-A web service where a user uploads a dataset, prepares it, and runs Apache Spark
-(PySpark) analytics and machine-learning jobs on a Spark cluster in the cloud
-(Microsoft Azure). Datasets and results are kept in cloud storage (Azure Files).
+**Upload a dataset, clean it with Spark, run machine learning on a cloud cluster, and download the results, all from the browser.**
+
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![Apache Spark](https://img.shields.io/badge/Apache%20Spark-4.3-E25A1C?logo=apachespark&logoColor=white)
+![Streamlit](https://img.shields.io/badge/Streamlit-UI-FF4B4B?logo=streamlit&logoColor=white)
+![Microsoft Azure](https://img.shields.io/badge/Microsoft%20Azure-Container%20Instances%20%2B%20Files-0078D4?logo=microsoftazure&logoColor=white)
+
+SICT 4313 · Cloud and Distributed Systems · Faculty of Information Technology · Islamic University of Gaza
+
+</div>
+
+---
+
+## Live service
+
+| | Link |
+|---|---|
+| 🌐 Web application | https://sparkappmf2uxsgczbrfq.germanywestcentral.azurecontainer.io |
+| 📊 Spark master UI | http://sparkappmf2uxsgczbrfq.germanywestcentral.azurecontainer.io:8080 |
+
+No account is needed. The links work while the Azure container is running.
+
+## What it does
+
+```
+ Upload / import  ──►  Prepare with Spark  ──►  Run Spark ML & analytics  ──►  Monitor jobs  ──►  View & download results
+ (CSV · JSON ·         (10+ measures before      (4 tasks in one              (queued · running ·   (tables · charts ·
+  Parquet · URL)        and after, 6 ops)          distributed job)              completed · failed)   CSV · ZIP)
+```
+
+- **Runs on the cloud:** a Spark standalone cluster on Microsoft Azure, with every dataset and result kept in Azure Files.
+- **No code for the user:** a seven-page web interface covers the whole workflow.
+- **Every job is tracked:** status, start and finish time, duration, Spark application id, error and log, with a history that survives restarts.
+- **Measured, not assumed:** a built-in benchmark runs the same work on 1, 2, 4 and 8 workers and reports speedup and efficiency.
+- **One-click deployment:** a single ARM template creates the storage, the file share and the container.
+
+## Results at a glance
+
+Full **UCI Online Retail II** dataset: 1,067,371 transactions, 2009 to 2011.
+
+| Step | Result |
+|---|---|
+| Data preparation | 1,067,371 → **779,425** rows; 34,335 duplicates and 235,151 rows without a customer removed; 0 missing cells left |
+| Supervised: repeat-purchase prediction | Random Forest **AUC 0.823**, accuracy 75.4 %; Logistic Regression AUC 0.819 |
+| Unsupervised: customer segmentation | K-Means, best **k = 4** (silhouette 0.532); the best segment is 20 % of customers and brings 73.9 % of revenue |
+| Association rules: FP-Growth | 33,897 baskets, **616 rules**; strongest lift 55.3 |
+| Time-based aggregation | Revenue 17.37 M over 25 months; best month November 2010; busiest hour 12:00 |
 
 ## Architecture
 
-```
- Browser ──► HTTPS (Caddy) ──► Streamlit app (8501) ┐
-                │  1. upload ──► Azure Files share  │  one Azure Container Instance
-                │  2. submit job (queued)           │  (Linux, 4 vCPU, 16 GB)
-                ▼                                   │
-            runner.py ── spark-submit ──► Spark standalone master (7077, UI 8080)
-                                               │
-                                     executors (1 core each, 1..8)
-                                               │ read / write
-                                               ▼
-                         Azure Files share "sparkdata" (Azure Storage account), mounted at /data
-                           datasets/<id>/raw, datasets/<id>/prepared (Parquet)
-                           results/<job_id>/ (CSV + summary.json), benchmark/
-                ▲
- Browser ◄──────┘ 3. status, results, downloads
+```mermaid
+flowchart TB
+    U([User's browser]) -->|HTTPS| C[Caddy<br/>Let's Encrypt certificate]
+    subgraph ACI["Azure Container Instance · Linux · 4 vCPU · 16 GB"]
+        C --> S[Streamlit web app<br/>7 pages]
+        S <--> J[(Job store<br/>SQLite)]
+        S --> R[Background runner]
+        R -->|spark-submit| M[Spark master :7077<br/>UI :8080]
+        M --> W[Spark worker · 4 cores<br/>executors with 1 core each]
+    end
+    subgraph AF["Azure Files share sparkdata · mounted at /data"]
+        D[datasets/ · raw + Parquet]
+        RS[results/ · CSV + summary.json]
+        B[benchmark/]
+        ST[state/ · job-store backup]
+    end
+    S -->|upload / import| D
+    W <-->|read / write| D
+    W --> RS
+    J -.->|copied every minute| ST
 ```
 
-| Component | Technology |
+| Layer | Technology |
 |---|---|
-| Cloud platform | Microsoft Azure (Azure for Students), region Germany West Central |
-| Compute | Azure Container Instances: Spark 4.3 standalone cluster (master + worker) and the web app |
-| Storage | Azure Storage account, Azure Files share `sparkdata` mounted at `/data` |
-| Deployment | ARM template `deploy/azuredeploy.json` (storage + share + container) |
-| Processing | PySpark (Spark SQL + Spark MLlib) |
+| Cloud platform | Microsoft Azure (Azure for Students), Germany West Central |
+| Compute | Azure Container Instances: Spark 4.3 standalone master + worker, web app, job runner |
+| Storage | Azure Storage account, Azure Files share `sparkdata` (100 GiB) mounted at `/data` |
+| Processing | PySpark: Spark SQL and Spark MLlib |
 | Interface | Streamlit |
-| Job history | SQLite on the container disk |
+| Job history | SQLite on the container disk, backed up to the file share every minute |
+| Deployment | ARM template `deploy/azuredeploy.json` |
 
-## How the requirements are covered
+## Requirements coverage
 
-| Requirement | Where |
-|---|---|
-| 2.1 Upload CSV / JSON / Parquet + basic info | `app/app.py` - page *1. Upload dataset* |
-| 2.2 Store in cloud storage, Spark reads from storage, outputs saved | `app/app.py`, `app/runner.py`, all jobs read/write `DATA_ROOT` |
-| 2.3 Job status (queued / running / completed / failed), times, errors, history | `app/jobs.py`, `app/runner.py`, page *4. Jobs* |
-| 2.4 Data measures (rows, columns, types, missing, distinct, min/max, mean/median/stddev, duplicates, size) and operations (remove duplicates, drop/fill missing, filter, rename, retail cleaning) | `spark_jobs/prep.py`, page *2. Prepare data* |
-| 2.5 Supervised: repeat-customer classification (Random Forest, Logistic Regression) | `spark_jobs/analytics.py` - `task_classification` |
-| 2.5 Unsupervised: K-Means customer segmentation (RFM) | `task_kmeans` |
-| 2.5 Extra: FP-Growth association rules | `task_fpgrowth` |
-| 2.5 Extra: time-based aggregation | `task_timeseries` |
-| 3 Performance evaluation 1/2/4/8 workers, speedup, efficiency, charts | `benchmark/run_benchmark.py`, `benchmark/analyze_benchmark.py` |
-| 4 User interface | `app/app.py` |
+| # | Requirement | Implementation |
+|---|---|---|
+| 2.1 | Upload CSV / JSON / Parquet and show basic information | Page *1. Upload dataset*: rows, columns, size, format, schema, missing values, first rows; import from URL for large files |
+| 2.2 | Cloud storage, Spark reads from it, outputs saved | Azure Files at `/data`; every job reads and writes `DATA_ROOT` (`app/runner.py`, `spark_jobs/`) |
+| 2.3 | Job status, times, errors and history | `app/jobs.py`, `app/runner.py`, page *4. Jobs* |
+| 2.4 | ≥ 5 data measures and ≥ 2 operations | `spark_jobs/prep.py`: more than 10 measures before and after; 6 operations |
+| 2.5 | ≥ 4 Spark tasks: supervised, unsupervised and two more | `spark_jobs/analytics.py`: classification, K-Means, FP-Growth, time aggregation |
+| 3 | Performance on 1, 2, 4, 8 workers | `benchmark/run_benchmark.py`, `benchmark/analyze_benchmark.py`, page *6. Performance* |
+| 4 | User interface | `app/app.py` |
+| 5 | Spark on a cloud platform | Spark standalone cluster on Azure Container Instances |
 
-## Dataset
+## Data preparation
 
-UCI Online Retail II - transactions of a UK online retailer, 01/12/2009 - 09/12/2011.
-The two Excel sheets (2009-2010, 2010-2011) were merged into one CSV
-(`online_retail_II.csv`, about 1,067,000 rows, 8 columns: Invoice, StockCode,
-Description, Quantity, InvoiceDate, Price, Customer ID, Country).
-Source: https://archive.ics.uci.edu/dataset/502/online+retail+ii
+**Measures** (computed with Spark, before and after): row count, column count, data type, missing values (count and %), distinct values, minimum, maximum, mean, standard deviation, median, duplicate rows, file size and partitions.
 
-The upload page can also import a file from a URL: the cloud server downloads it
-(a ZIP with an Excel workbook is converted to one CSV). The default URL is the UCI
-zip of this dataset, so the data does not have to be uploaded from a slow connection.
+**Operations:** remove duplicates · remove rows with missing values in chosen columns · fill missing values · filter with a Spark SQL condition · rename columns · Online Retail cleaning (remove cancelled invoices and rows with quantity or price ≤ 0). The prepared data is saved as Parquet.
 
-## Analytics tasks
+## Analytics and machine-learning tasks
 
-1. **Repeat-purchase prediction (supervised).** Customer features are built from the
-   purchases before a cutoff date (90 days before the last date): recency, tenure,
-   frequency, monetary value, distinct products, average order value, items per order,
-   UK or not. Label = the customer buys again after the cutoff. Random Forest and
-   Logistic Regression are trained on 80% and evaluated on 20% (AUC, accuracy,
-   precision, recall, F1). The dataset has no ready target column, so the target is
-   built this way without data leakage.
-2. **Customer segmentation (unsupervised).** RFM per customer, log-transformed and
-   scaled, K-Means for k = 3..6, the best k chosen with the silhouette score.
-3. **Association rules (FP-Growth).** Every invoice is a basket of products; rules are
-   ranked by lift.
-4. **Time-based aggregation.** Monthly revenue, orders, customers and growth (window
-   function), revenue by weekday and hour, top countries and products.
-
-## Run on Azure
-
-The whole deployment is one ARM template, `deploy/azuredeploy.json`. It creates:
-
-* a Storage account with the Azure Files share `sparkdata` (cloud storage),
-* a Container Instance (`spark-service`) that clones this repository, installs Java and
-  the Python packages (`deploy/aci_entrypoint.sh`), starts the Spark master and worker
-  and runs the web app behind Caddy, which gets a free Let's Encrypt certificate.
-  Ports: 443/80 (app over HTTPS), 8501 (app over HTTP), 8080 (Spark master UI),
-  4040 (running job UI).
-
-Steps (Azure portal):
-
-1. Create a resource group (e.g. `spark-project`, region Germany West Central).
-2. Open *Deploy a custom template* → *Build your own template in the editor* → *Load file*
-   → `deploy/azuredeploy.json`, or open
-   `https://portal.azure.com/#create/Microsoft.Template/uri/<URL-encoded raw link of azuredeploy.json>`.
-3. Fill `repoUrl` with this repository's URL, choose `cpuCores` (4 or 8), *Review + create*.
-4. After about 5 minutes the outputs show `appUrl` (`https://<name>.<region>.azurecontainer.io`)
-   and `sparkUiUrl`. The container log (portal → container → *Logs*) shows the startup.
-
-To stop paying while not in use: portal → container instance → *Stop*; *Start* later
-(it clones and installs again, data on the file share stays).
-
-## Using the application
-
-1. **Upload dataset** - choose a CSV, JSON or Parquet file. It is saved to cloud storage
-   and the app shows rows, columns, size, column types and the first rows.
-2. **Prepare data** - select operations and submit. Spark computes the measures before
-   and after, and saves the prepared data as Parquet.
-3. **Analytics & ML** - select tasks and parameters, submit.
-4. **Jobs** - follow the status, start/end time, duration, Spark application id, errors
-   and the Spark log. The page refreshes automatically.
-5. **Results** - tables and charts of every task, and download of every output file or
-   a zip of all of them.
-6. **Performance** - runs the benchmark below from the browser and shows the table and
-   charts.
+1. **Repeat-purchase prediction (supervised).** The dataset has no target column, so one is built without data leakage. Customer features come only from purchases before a cutoff date (2011-09-10): recency, tenure, frequency, monetary value, distinct products, average order value, items per order and UK or not. The label is whether the customer buys again in the next 90 days. Random Forest and Logistic Regression are trained on 80 % and evaluated on 20 % with AUC, accuracy, precision, recall and F1.
+2. **Customer segmentation (unsupervised).** Recency, frequency and monetary value per customer are log-transformed and standardised; K-Means runs for k = 3 to 6 and the silhouette score picks the best k.
+3. **Association rules.** Every invoice is a basket of products; FP-Growth (minimum support 0.01, minimum confidence 0.3) finds frequent itemsets and rules, ranked by lift.
+4. **Time-based aggregation.** Monthly revenue, orders and customers with month-over-month growth (window function), revenue by weekday and hour, top countries and products.
 
 ## Performance evaluation
 
-From the app (page *6. Performance*), or from a terminal:
+Same tasks (time aggregation, K-Means with fixed k = 4, FP-Growth), same data (doubled to 1,558,850 rows), same parameters, on 1, 2, 4 and 8 executors with one core each. Three runs per configuration; the median is used.
+
+| Executors | Time (s) | Speedup | Efficiency |
+|:---:|:---:|:---:|:---:|
+| 1 | 404.11 | 1.00 | 1.00 |
+| 2 | **275.37** | **1.47** | **0.74** |
+| 4 | 418.21 | 0.97 | 0.24 |
+| 8 (runs as 4) | 317.83 | 1.27 | 0.16 |
+
+- Two executors give the best result. FP-Growth, the heaviest task, scales best (speedup 1.50).
+- Beyond two executors the four vCPUs are shared by the executors, the driver, the Spark daemons and the web app, so the gain stops. The worker offers four cores, so eight executors run as four.
+- On a cluster of several machines the same code would give every executor its own cores; the Azure for Students quota allowed one 4-core container.
+
+Run it from page *6. Performance*, or from a terminal:
 
 ```bash
-python benchmark/run_benchmark.py --input /data/datasets/<dataset id>/prepared --scale-factor 3
+python benchmark/run_benchmark.py --input /data/datasets/<dataset id>/prepared --workers 1,2,4,8 --runs 3 --scale-factor 2
 python benchmark/analyze_benchmark.py
 ```
 
-The same tasks (time aggregation, K-Means with fixed k=4, FP-Growth) run on the same
-data with the same parameters using 1, 2, 4 and 8 executors (1 core each,
-`spark.cores.max`), 3 runs each, with fixed shuffle partitions (32). The data is
-copied 3 times with new invoice and customer ids (`--scale-factor 3`) to make the
-distributed work larger. Output: `benchmark_results.csv` / `.md` (median, mean, std,
-speedup = T1/TN, efficiency = speedup/N) and `chart_execution_time.png`,
-`chart_speedup.png`.
+Outputs: `benchmark_results.csv` / `.md` (mean, median, std, speedup = T1 / Tn, efficiency = speedup / n), `chart_execution_time.png`, `chart_speedup.png`.
+
+## Deploy on Azure
+
+`deploy/azuredeploy.json` creates a Storage account with the file share `sparkdata` and a Container Instance `spark-service`. At start-up the container clones this repository and runs `deploy/aci_entrypoint.sh`, which installs Java 17 and the Python packages, restores the job store, starts the Spark master and worker, starts Caddy for HTTPS and runs the web app.
+
+1. Create a resource group, for example `spark-project` in Germany West Central.
+2. Open **Deploy a custom template** → **Build your own template in the editor** → **Load file** → `deploy/azuredeploy.json` → **Save**.
+3. Set `repoUrl` to this repository (ending in `.git`), `cpuCores` to 4 and `memoryGb` to 16, then **Review + create**.
+4. After about five minutes, **Outputs** shows `appUrl` and `sparkUiUrl`. The start-up is visible under the container's **Logs**.
+
+| Port | Use |
+|---|---|
+| 443 / 80 | Web app over HTTPS |
+| 8501 | Web app over HTTP |
+| 8080 | Spark master UI |
+| 4040 | UI of the running Spark job |
+
+To save credit, use **Stop** on the container instance and **Start** later. The data on the file share stays.
+
+## Using the application
+
+1. **Upload dataset:** upload a CSV, JSON or Parquet file (up to 200 MB), or paste a link under *Import a dataset from a URL*. For Online Retail II: `https://archive.ics.uci.edu/static/public/502/online+retail+ii.zip`.
+2. **Prepare data:** choose the operations and submit the preparation job.
+3. **Jobs:** follow the job until it shows *completed*. The page refreshes itself.
+4. **Analytics & ML:** keep the four tasks selected and submit the analytics job.
+5. **Results:** read the tables and charts, then download one CSV or all results as a ZIP.
+6. **Performance:** run the benchmark and see the speedup table and charts.
 
 ## Project structure
 
 ```
-app/            Streamlit interface, job store, background job runner
-spark_jobs/     PySpark jobs: prep.py (2.4), analytics.py (2.5), common.py
-benchmark/      performance evaluation scripts and results
-deploy/         ARM template, container startup script, Spark start/stop scripts
-.streamlit/     app config (upload limit 1 GB)
+app/          Streamlit interface (app.py), job store (jobs.py), background runner (runner.py), settings
+spark_jobs/   PySpark jobs: prep.py (measures + operations), analytics.py (4 tasks), common.py
+benchmark/    run_benchmark.py, analyze_benchmark.py
+deploy/       ARM template, container start-up script, Spark start / stop scripts
 ```
 
-## Run locally (testing only)
+## Run locally
 
 ```bash
 pip install -r requirements.txt
-streamlit run app/app.py       # uses local[*] Spark and ./storage when no .env exists
+streamlit run app/app.py      # uses local[*] Spark and ./storage when no .env exists
 ```
+
+## Dataset
+
+D. Chen, *Online Retail II*, UCI Machine Learning Repository, 2019. https://doi.org/10.24432/C5CG6D
+
+## Author
+
+Reem Saeed Alsersawi
+
+Instructor: Dr. Rebhi S. Baraka
